@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "Folder": {
+      "title": "Folder",
+      "description": "A user-created folder for organizing notes in iOS Notes style.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the folder owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the folder (1 to 60 characters)."
+        },
+        "iconKey": {
+          "type": "string",
+          "enum": ["folder", "work", "personal", "ideas", "travel", "checklist", "star", "book"],
+          "description": "Icon identifier shown next to the folder name."
+        },
+        "colorHex": {
+          "type": "string",
+          "description": "Optional hex color string for the folder icon tint."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Manual display order index for the folder."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (clients must write FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (clients must write FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "iconKey", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "A note document supporting rich formatting lines, checklists, tags, pinning, paper style, and soft deletion.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the note owner."
+        },
+        "folderId": {
+          "type": "string",
+          "description": "Owning folder ID ('notes' for the default folder or a custom folder document ID)."
+        },
+        "title": {
+          "type": "string",
+          "description": "First-line title of the note (0 to 300 characters)."
+        },
+        "body": {
+          "type": "string",
+          "description": "Note body content with inline markdown/checklist syntax (0 to 200000 characters)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional list of hashtags associated with the note (up to 10 tags)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned at the top of its folder."
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Whether the note is marked private/locked inside the app."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Whether the note is in Recently Deleted."
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when moved to Recently Deleted (omit when active)."
+        },
+        "paperStyle": {
+          "type": "string",
+          "enum": ["plain", "ruled_narrow", "ruled_medium", "ruled_wide", "grid_small", "grid_medium"],
+          "description": "Lines & Grids background style for the note editor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (clients must write FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (clients must write FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "folderId", "title", "body", "tags", "pinned", "locked", "deleted", "paperStyle", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Private folders belonging to an authenticated user."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Private notes belonging to an authenticated user."
+    }
+  }
+}

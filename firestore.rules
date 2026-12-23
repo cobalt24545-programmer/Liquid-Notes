@@ -1,0 +1,118 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidFolder(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.iconKey is string &&
+             data.iconKey in ['folder', 'work', 'personal', 'ideas', 'travel', 'checklist', 'star', 'book'] &&
+             (!('colorHex' in data) || (data.colorHex is string && data.colorHex.size() <= 16)) &&
+             data.sortOrder is int &&
+             data.sortOrder >= 0 &&
+             data.sortOrder <= 10000 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidNote(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.folderId is string &&
+             isValidId(data.folderId) &&
+             data.title is string &&
+             data.title.size() <= 300 &&
+             data.body is string &&
+             data.body.size() <= 200000 &&
+             data.tags is list &&
+             data.tags.size() <= 10 &&
+             (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32)) &&
+             data.pinned is bool &&
+             data.locked is bool &&
+             data.deleted is bool &&
+             (!('deletedAt' in data) || (data.deletedAt is timestamp && data.deletedAt <= request.time)) &&
+             data.paperStyle is string &&
+             data.paperStyle in ['plain', 'ruled_narrow', 'ruled_medium', 'ruled_wide', 'grid_small', 'grid_medium'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // --- User Folders ---
+    match /users/{userId}/folders/{folderId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(folderId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(folderId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'iconKey', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'iconKey', 'colorHex', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
+                       isValidFolder(incoming(), userId);
+
+      allow update: if isValidFolder(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(folderId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconKey', 'colorHex', 'sortOrder', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(folderId);
+    }
+
+    // --- User Notes ---
+    match /users/{userId}/notes/{noteId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(noteId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(noteId) &&
+                       incoming().keys().hasAll(['userId', 'folderId', 'title', 'body', 'tags', 'pinned', 'locked', 'deleted', 'paperStyle', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'folderId', 'title', 'body', 'tags', 'pinned', 'locked', 'deleted', 'deletedAt', 'paperStyle', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
+                       isValidNote(incoming(), userId);
+
+      allow update: if isValidNote(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(noteId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'title', 'body', 'tags', 'pinned', 'locked', 'deleted', 'deletedAt', 'paperStyle', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(noteId);
+    }
+  }
+}
