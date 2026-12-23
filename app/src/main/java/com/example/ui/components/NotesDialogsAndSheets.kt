@@ -20,12 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.BackupMetadata
 import com.example.data.DEFAULT_FOLDER_ID
 import com.example.data.FolderIconKey
 import com.example.data.MAX_FOLDER_NAME_LENGTH
@@ -56,6 +56,8 @@ import com.example.data.NoteFolder
 import com.example.data.NoteItem
 import com.example.data.NoteSortOption
 import com.example.data.NoteViewMode
+import com.example.data.NotesBackupManager
+import com.example.data.NotesBackupPayload
 import com.example.data.PaperStyle
 import com.example.data.TextBlockFormat
 import com.example.data.checklistStats
@@ -667,19 +669,17 @@ private fun InfoRow(label: String, value: String) {
 
 @Composable
 fun SettingsSheet(
-    isLocalMode: Boolean,
-    userEmail: String?,
-    localNotesCount: Int,
+    notesCount: Int,
+    foldersCount: Int,
+    lastBackupMetadata: BackupMetadata?,
     themeMode: AppThemeMode,
     sortOption: NoteSortOption,
     viewMode: NoteViewMode,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onSortOptionChange: (NoteSortOption) -> Unit,
     onViewModeChange: (NoteViewMode) -> Unit,
-    onSignInWithGoogle: () -> Unit,
-    onSwitchToLocal: () -> Unit,
-    onImportLocalToCloud: () -> Unit,
-    onSignOut: () -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = NotesTheme.palette
@@ -692,77 +692,74 @@ fun SettingsSheet(
     ) {
         val sheetBackdrop = remember { emptyBackdrop() }
         GlasmioBackdropProvider(backdrop = sheetBackdrop) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            GlasmioSectionTitle(
-                title = "Appearance",
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-            GlasmioSegmentedControl(
-                items = AppThemeMode.entries.map { it to it.label },
-                selected = themeMode,
-                onSelected = onThemeModeChange,
-                modifier = Modifier.fillMaxWidth(),
-                height = 44.dp,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                GlasmioSectionTitle(
+                    title = "Appearance",
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                GlasmioSegmentedControl(
+                    items = AppThemeMode.entries.map { it to it.label },
+                    selected = themeMode,
+                    onSelected = onThemeModeChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                )
 
-            Spacer(Modifier.height(16.dp))
-            GlasmioSectionTitle(
-                title = "Default Sort",
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-            GlasmioGroupedList(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    NoteSortOption.entries.forEachIndexed { idx, opt ->
-                        if (idx > 0) {
-                            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(start = 16.dp))
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { onSortOptionChange(opt) }
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(opt.label, style = MaterialTheme.typography.bodyLarge, color = palette.label)
-                            if (opt == sortOption) {
-                                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = palette.accent)
+                Spacer(Modifier.height(16.dp))
+                GlasmioSectionTitle(
+                    title = "Default Sort",
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                GlasmioGroupedList(modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        NoteSortOption.entries.forEachIndexed { idx, opt ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(start = 16.dp))
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSortOptionChange(opt) }
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(opt.label, style = MaterialTheme.typography.bodyLarge, color = palette.label)
+                                if (opt == sortOption) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = palette.accent)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(16.dp))
-            GlasmioSectionTitle(
-                title = "Default View",
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-            GlasmioSegmentedControl(
-                items = NoteViewMode.entries.map { it to "View as ${it.label}" },
-                selected = viewMode,
-                onSelected = onViewModeChange,
-                modifier = Modifier.fillMaxWidth(),
-                height = 44.dp,
-            )
+                Spacer(Modifier.height(16.dp))
+                GlasmioSectionTitle(
+                    title = "Default View",
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                GlasmioSegmentedControl(
+                    items = NoteViewMode.entries.map { it to "View as ${it.label}" },
+                    selected = viewMode,
+                    onSelected = onViewModeChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                )
 
-            Spacer(Modifier.height(20.dp))
-            GlasmioGroupedList(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    if (isLocalMode) {
-                        Text(
-                            text = "Storage",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.secondaryLabel,
-                        )
-                        Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(20.dp))
+                GlasmioSectionTitle(
+                    title = "Backup & Restore",
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                GlasmioGroupedList(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -774,88 +771,103 @@ fun SettingsSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = "On This Device",
+                                text = "Stored On This Device",
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                 color = palette.label,
                             )
                         }
                         Spacer(Modifier.height(4.dp))
+                        val noteLabel = if (notesCount == 1) "1 note" else "$notesCount notes"
+                        val folderLabel = if (foldersCount == 1) "1 folder" else "$foldersCount folders"
                         Text(
-                            text = "No account required. Sign in with Google anytime to back up and sync across devices.",
+                            text = "$noteLabel · $folderLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryLabel,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = NotesBackupManager.formatBackupSummary(lastBackupMetadata),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.tertiaryLabel,
+                        )
                         Spacer(Modifier.height(14.dp))
                         GlassActionButton(
-                            label = "Sign in with Google",
-                            icon = Icons.Rounded.AccountCircle,
+                            label = "Back Up Now",
+                            icon = Icons.Outlined.SaveAlt,
                             surfaceTint = palette.accent,
                             emphasis = GlassEmphasis.Prominent,
                             onClick = {
                                 onDismiss()
-                                onSignInWithGoogle()
+                                onExportBackup()
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "settings_google_sign_in_button",
+                            testTag = "backup_export_button",
                         )
-                    } else {
-                        Text(
-                            text = "Cloud Account",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.secondaryLabel,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = userEmail ?: "Signed in with Google",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.label,
-                        )
-                        if (localNotesCount > 0) {
-                            Spacer(Modifier.height(14.dp))
-                            GlassActionButton(
-                                label = "Copy $localNotesCount Local Note${if (localNotesCount == 1) "" else "s"} to Cloud",
-                                icon = Icons.Outlined.CloudUpload,
-                                surfaceTint = palette.accent,
-                                emphasis = GlassEmphasis.Prominent,
-                                onClick = {
-                                    onDismiss()
-                                    onImportLocalToCloud()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "import_local_notes_button",
-                            )
-                        }
                         Spacer(Modifier.height(10.dp))
                         GlassActionButton(
-                            label = "Switch to Local Notes",
-                            icon = Icons.Outlined.Smartphone,
+                            label = "Restore from Backup",
+                            icon = Icons.Outlined.Restore,
                             iconTint = palette.accent,
                             contentColor = palette.label,
                             onClick = {
                                 onDismiss()
-                                onSwitchToLocal()
+                                onRestoreBackup()
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "switch_to_local_button",
+                            testTag = "backup_restore_button",
                         )
                         Spacer(Modifier.height(10.dp))
-                        GlassActionButton(
-                            label = "Sign Out",
-                            icon = Icons.Rounded.Logout,
-                            destructive = true,
-                            onClick = {
-                                onDismiss()
-                                onSignOut()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "sign_out_button",
+                        Text(
+                            text = "Saves a portable JSON backup file to Downloads, Drive, or any folder you choose.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryLabel,
                         )
                     }
                 }
             }
         }
-        }
     }
+}
+
+@Composable
+fun RestoreBackupDialog(
+    payload: NotesBackupPayload,
+    onMerge: () -> Unit,
+    onReplaceAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val noteLabel = if (payload.notes.size == 1) "1 note" else "${payload.notes.size} notes"
+    val folderLabel = if (payload.folders.size == 1) "1 folder" else "${payload.folders.size} folders"
+    val backupDate = formatEditorTimestamp(payload.exportedAtMs)
+    GlasmioAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "Restore Backup?",
+        message = "This backup from $backupDate contains $noteLabel and $folderLabel. Merge keeps your newer local edits, or Replace All wipes current notes first.",
+        visible = true,
+        buttons = listOf(
+            GlasmioAlertButtonSpec(
+                label = "Merge with Existing",
+                onClick = {
+                    onMerge()
+                    onDismiss()
+                },
+                role = GlasmioAlertButtonRole.Default,
+            ),
+            GlasmioAlertButtonSpec(
+                label = "Replace All Notes",
+                onClick = {
+                    onReplaceAll()
+                    onDismiss()
+                },
+                role = GlasmioAlertButtonRole.Destructive,
+            ),
+            GlasmioAlertButtonSpec(
+                label = "Cancel",
+                onClick = onDismiss,
+                role = GlasmioAlertButtonRole.Cancel,
+            ),
+        ),
+    )
 }
 
 @Composable

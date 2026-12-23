@@ -104,7 +104,7 @@ fun FoldersScreen(
     onDeleteFolder: (NoteFolder) -> Unit,
     onToggleEditFolders: () -> Unit,
     onOpenSettings: () -> Unit,
-    sectionHeaderLabel: String = "Cloud",
+    sectionHeaderLabel: String = "On This Device",
     modifier: Modifier = Modifier,
 ) {
     val palette = NotesTheme.palette

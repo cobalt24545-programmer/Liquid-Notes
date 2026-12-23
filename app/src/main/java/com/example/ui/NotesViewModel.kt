@@ -2,21 +2,23 @@ package com.example.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.BackupImportResult
+import com.example.data.BackupRestoreMode
 import com.example.data.DEFAULT_FOLDER_ID
 import com.example.data.FolderFilter
 import com.example.data.FolderIconKey
+import com.example.data.LocalNotesRepository
 import com.example.data.NoteFolder
 import com.example.data.NoteItem
 import com.example.data.NoteSortOption
 import com.example.data.NoteViewMode
-import com.example.data.NotesDataSource
+import com.example.data.NotesBackupPayload
 import com.example.data.NotesScreenRoute
 import com.example.data.PaperStyle
 import com.example.data.displayTitle
-import com.example.data.effectiveTimestamp
-import com.example.data.friendlyFirestoreMessage
+import com.example.data.effectiveTimestampMs
+import com.example.data.friendlyErrorMessage
 import com.example.ui.theme.AppThemeMode
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,19 +62,14 @@ data class NotesUiControls(
 )
 
 class NotesViewModel(
-    private val repository: NotesDataSource,
-    val currentUserId: String,
-    val isLocalMode: Boolean = false,
+    private val repository: LocalNotesRepository,
 ) : ViewModel() {
 
-    val foldersState: StateFlow<UiState<List<NoteFolder>>> = repository.observeFolders(currentUserId)
+    val foldersState: StateFlow<UiState<List<NoteFolder>>> = repository.observeFolders()
         .map<List<NoteFolder>, UiState<List<NoteFolder>>> { UiState.Success(it) }
         .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            emit(UiState.Error(friendlyFirestoreMessage(fsError ?: error)))
+            if (error is CancellationException) throw error
+            emit(UiState.Error(friendlyErrorMessage(error)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -80,14 +77,11 @@ class NotesViewModel(
             initialValue = UiState.Loading,
         )
 
-    val notesState: StateFlow<UiState<List<NoteItem>>> = repository.observeNotes(currentUserId)
+    val notesState: StateFlow<UiState<List<NoteItem>>> = repository.observeNotes()
         .map<List<NoteItem>, UiState<List<NoteItem>>> { UiState.Success(it) }
         .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            emit(UiState.Error(friendlyFirestoreMessage(fsError ?: error)))
+            if (error is CancellationException) throw error
+            emit(UiState.Error(friendlyErrorMessage(error)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -233,7 +227,6 @@ class NotesViewModel(
 
         viewModelScope.launch {
             repository.createNote(
-                userId = currentUserId,
                 folderId = folderId,
                 title = initialTitle,
                 body = initialBody,
@@ -243,7 +236,7 @@ class NotesViewModel(
                 openNote(newId, returnFilter)
                 onCreated?.invoke(newId)
             }.onFailure { error ->
-                _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
             }
         }
     }
@@ -251,7 +244,6 @@ class NotesViewModel(
     fun duplicateNote(note: NoteItem) {
         viewModelScope.launch {
             repository.createNote(
-                userId = currentUserId,
                 folderId = note.folderId,
                 title = if (note.title.isBlank()) "" else "${note.title} Copy",
                 body = note.body,
@@ -261,7 +253,7 @@ class NotesViewModel(
             ).onSuccess {
                 _controls.update { state -> state.copy(statusBanner = "Note duplicated") }
             }.onFailure { error ->
-                _controls.update { state -> state.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                _controls.update { state -> state.copy(statusBanner = friendlyErrorMessage(error)) }
             }
         }
     }
@@ -303,7 +295,6 @@ class NotesViewModel(
     ) {
         _controls.update { it.copy(saveStatus = SaveStatus.SAVING) }
         repository.updateNoteContent(
-            userId = currentUserId,
             noteId = noteId,
             title = title,
             body = body,
@@ -315,7 +306,7 @@ class NotesViewModel(
             _controls.update {
                 it.copy(
                     saveStatus = SaveStatus.ERROR,
-                    statusBanner = friendlyFirestoreMessage(error),
+                    statusBanner = friendlyErrorMessage(error),
                 )
             }
         }
@@ -323,9 +314,9 @@ class NotesViewModel(
 
     fun togglePin(note: NoteItem) {
         viewModelScope.launch {
-            repository.setPinned(currentUserId, note.id, !note.pinned)
+            repository.setPinned(note.id, !note.pinned)
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -333,7 +324,7 @@ class NotesViewModel(
     fun toggleLock(note: NoteItem) {
         viewModelScope.launch {
             val nextLocked = !note.locked
-            repository.setLocked(currentUserId, note.id, nextLocked)
+            repository.setLocked(note.id, nextLocked)
                 .onSuccess {
                     _controls.update { state ->
                         val unlocked = if (nextLocked) {
@@ -348,28 +339,28 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
 
     fun setPaperStyle(noteId: String, style: PaperStyle) {
         viewModelScope.launch {
-            repository.setPaperStyle(currentUserId, noteId, style)
+            repository.setPaperStyle(noteId, style)
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
 
     fun moveNote(noteId: String, folderId: String, folderLabel: String) {
         viewModelScope.launch {
-            repository.moveNote(currentUserId, noteId, folderId)
+            repository.moveNote(noteId, folderId)
                 .onSuccess {
                     _controls.update { it.copy(statusBanner = "Moved to $folderLabel") }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -378,7 +369,7 @@ class NotesViewModel(
         val ids = _controls.value.selectedNoteIds.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            repository.moveNotes(currentUserId, ids, folderId)
+            repository.moveNotes(ids, folderId)
                 .onSuccess {
                     _controls.update {
                         it.copy(
@@ -389,7 +380,7 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -397,7 +388,7 @@ class NotesViewModel(
     fun softDeleteNote(noteId: String, navigateBackIfOpen: Boolean = false) {
         saveJob?.cancel()
         viewModelScope.launch {
-            repository.softDeleteNote(currentUserId, noteId)
+            repository.softDeleteNote(noteId)
                 .onSuccess {
                     _controls.update { state ->
                         val nextRoute = if (navigateBackIfOpen && state.route is NotesScreenRoute.Editor) {
@@ -410,7 +401,7 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -419,7 +410,7 @@ class NotesViewModel(
         val ids = _controls.value.selectedNoteIds.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            repository.softDeleteNotes(currentUserId, ids)
+            repository.softDeleteNotes(ids)
                 .onSuccess {
                     _controls.update {
                         it.copy(
@@ -430,26 +421,26 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
 
     fun restoreNote(noteId: String) {
         viewModelScope.launch {
-            repository.restoreNote(currentUserId, noteId)
+            repository.restoreNote(noteId)
                 .onSuccess {
                     _controls.update { it.copy(statusBanner = "Note restored") }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
 
     fun deleteNoteForever(noteId: String, navigateBackIfOpen: Boolean = false) {
         viewModelScope.launch {
-            repository.deleteNotePermanently(currentUserId, noteId)
+            repository.deleteNotePermanently(noteId)
                 .onSuccess {
                     _controls.update { state ->
                         val nextRoute = if (navigateBackIfOpen && state.route is NotesScreenRoute.Editor) {
@@ -459,7 +450,7 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -467,12 +458,12 @@ class NotesViewModel(
     fun emptyRecentlyDeleted(deletedNotes: List<NoteItem>) {
         if (deletedNotes.isEmpty()) return
         viewModelScope.launch {
-            repository.deleteNotesPermanently(currentUserId, deletedNotes.map { it.id })
+            repository.deleteNotesPermanently(deletedNotes.map { it.id })
                 .onSuccess {
                     _controls.update { it.copy(statusBanner = "Recently Deleted emptied") }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -481,7 +472,7 @@ class NotesViewModel(
         val ids = _controls.value.selectedNoteIds.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            repository.deleteNotesPermanently(currentUserId, ids)
+            repository.deleteNotesPermanently(ids)
                 .onSuccess {
                     _controls.update {
                         it.copy(
@@ -492,7 +483,7 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -500,13 +491,12 @@ class NotesViewModel(
     fun createFolder(name: String, iconKey: FolderIconKey, colorHex: String, currentCount: Int) {
         viewModelScope.launch {
             repository.createFolder(
-                userId = currentUserId,
                 name = name,
                 iconKey = iconKey,
                 colorHex = colorHex,
                 sortOrder = currentCount.toLong(),
             ).onFailure { error ->
-                _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
             }
         }
     }
@@ -514,13 +504,12 @@ class NotesViewModel(
     fun updateFolder(folderId: String, name: String, iconKey: FolderIconKey, colorHex: String) {
         viewModelScope.launch {
             repository.updateFolder(
-                userId = currentUserId,
                 folderId = folderId,
                 name = name,
                 iconKey = iconKey,
                 colorHex = colorHex,
             ).onFailure { error ->
-                _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
             }
         }
     }
@@ -528,7 +517,7 @@ class NotesViewModel(
     fun deleteFolder(folder: NoteFolder, notes: List<NoteItem>) {
         val noteIds = notes.filter { it.folderId == folder.id }.map { it.id }
         viewModelScope.launch {
-            repository.deleteFolder(currentUserId, folder.id, noteIds)
+            repository.deleteFolder(folder.id, noteIds)
                 .onSuccess {
                     _controls.update { state ->
                         val nextRoute = if (state.route is NotesScreenRoute.NotesList &&
@@ -544,7 +533,33 @@ class NotesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _controls.update { it.copy(statusBanner = friendlyFirestoreMessage(error)) }
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
+                }
+        }
+    }
+
+    fun restoreBackup(
+        payload: NotesBackupPayload,
+        mode: BackupRestoreMode,
+    ) {
+        saveJob?.cancel()
+        viewModelScope.launch {
+            repository.importBackup(payload, mode)
+                .onSuccess { result: BackupImportResult ->
+                    val noteLabel = if (result.notesImported == 1) "1 note" else "${result.notesImported} notes"
+                    val folderLabel = if (result.foldersImported == 1) "1 folder" else "${result.foldersImported} folders"
+                    val verb = if (mode == BackupRestoreMode.REPLACE) "Restored" else "Merged"
+                    _controls.update { state ->
+                        state.copy(
+                            route = if (mode == BackupRestoreMode.REPLACE) NotesScreenRoute.Folders else state.route,
+                            isSelectionMode = false,
+                            selectedNoteIds = emptySet(),
+                            statusBanner = "$verb $noteLabel & $folderLabel",
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _controls.update { it.copy(statusBanner = friendlyErrorMessage(error)) }
                 }
         }
     }
@@ -575,12 +590,11 @@ class NotesViewModel(
             return when (sortOption) {
                 NoteSortOption.DATE_EDITED -> searched.sortedWith(
                     compareByDescending<NoteItem> { it.pinned && !it.deleted }
-                        .thenByDescending { it.effectiveTimestamp().seconds }
-                        .thenByDescending { it.effectiveTimestamp().nanoseconds }
+                        .thenByDescending { it.effectiveTimestampMs() }
                 )
                 NoteSortOption.DATE_CREATED -> searched.sortedWith(
                     compareByDescending<NoteItem> { it.pinned && !it.deleted }
-                        .thenByDescending { (it.createdAt ?: it.effectiveTimestamp()).seconds }
+                        .thenByDescending { it.createdAt ?: it.effectiveTimestampMs() }
                 )
                 NoteSortOption.TITLE -> searched.sortedWith(
                     compareByDescending<NoteItem> { it.pinned && !it.deleted }

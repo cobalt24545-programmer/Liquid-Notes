@@ -10,11 +10,10 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import com.google.firebase.Timestamp
+import androidx.room.Transaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import java.util.Date
 import java.util.UUID
 
 private const val TAG_SEPARATOR = "\u001F"
@@ -31,13 +30,12 @@ data class LocalFolderEntity(
 ) {
     fun toModel(): NoteFolder = NoteFolder(
         id = id,
-        userId = LOCAL_USER_ID,
         name = name,
         iconKey = iconKey,
         colorHex = colorHex,
         sortOrder = sortOrder,
-        createdAt = Timestamp(Date(createdAtMs)),
-        updatedAt = Timestamp(Date(updatedAtMs)),
+        createdAt = createdAtMs,
+        updatedAt = updatedAtMs,
     )
 }
 
@@ -58,18 +56,18 @@ data class LocalNoteEntity(
 ) {
     fun toModel(): NoteItem = NoteItem(
         id = id,
-        userId = LOCAL_USER_ID,
         folderId = folderId,
         title = title,
         body = body,
-        tags = if (serializedTags.isEmpty()) emptyList() else serializedTags.split(TAG_SEPARATOR).filter { it.isNotEmpty() },
+        tags = if (serializedTags.isEmpty()) emptyList()
+        else serializedTags.split(TAG_SEPARATOR).filter { it.isNotEmpty() },
         pinned = pinned,
         locked = locked,
         deleted = deleted,
-        deletedAt = deletedAtMs?.let { Timestamp(Date(it)) },
+        deletedAt = deletedAtMs,
         paperStyle = paperStyle,
-        createdAt = Timestamp(Date(createdAtMs)),
-        updatedAt = Timestamp(Date(updatedAtMs)),
+        createdAt = createdAtMs,
+        updatedAt = updatedAtMs,
     )
 }
 
@@ -83,6 +81,9 @@ interface LocalNotesDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFolder(folder: LocalFolderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolders(folders: List<LocalFolderEntity>)
 
     @Query("UPDATE local_folders SET name = :name, iconKey = :iconKey, colorHex = :colorHex, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun updateFolder(id: String, name: String, iconKey: String, colorHex: String, updatedAtMs: Long)
@@ -98,6 +99,9 @@ interface LocalNotesDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNote(note: LocalNoteEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotes(notes: List<LocalNoteEntity>)
 
     @Query("UPDATE local_notes SET title = :title, body = :body, serializedTags = :tags, paperStyle = :paperStyle, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun updateNoteContent(id: String, title: String, body: String, tags: String, paperStyle: String, updatedAtMs: Long)
@@ -137,6 +141,43 @@ interface LocalNotesDao {
 
     @Query("DELETE FROM local_folders")
     suspend fun clearAllFolders()
+
+    @Transaction
+    suspend fun replaceAllData(
+        folders: List<LocalFolderEntity>,
+        notes: List<LocalNoteEntity>,
+    ) {
+        clearAllNotes()
+        clearAllFolders()
+        if (folders.isNotEmpty()) upsertFolders(folders)
+        if (notes.isNotEmpty()) upsertNotes(notes)
+    }
+
+    @Transaction
+    suspend fun mergeBackupData(
+        folders: List<LocalFolderEntity>,
+        notes: List<LocalNoteEntity>,
+    ): BackupImportResult {
+        val existingFoldersById = getAllFoldersOnce().associateBy { it.id }
+        val existingNotesById = getAllNotesOnce().associateBy { it.id }
+
+        val foldersToWrite = folders.filter { incoming ->
+            val current = existingFoldersById[incoming.id]
+            current == null || incoming.updatedAtMs >= current.updatedAtMs
+        }
+        val notesToWrite = notes.filter { incoming ->
+            val current = existingNotesById[incoming.id]
+            current == null || incoming.updatedAtMs >= current.updatedAtMs
+        }
+
+        if (foldersToWrite.isNotEmpty()) upsertFolders(foldersToWrite)
+        if (notesToWrite.isNotEmpty()) upsertNotes(notesToWrite)
+
+        return BackupImportResult(
+            foldersImported = foldersToWrite.size,
+            notesImported = notesToWrite.size,
+        )
+    }
 }
 
 @Database(
@@ -168,22 +209,47 @@ class LocalNotesRepository(
 
     constructor(context: Context) : this(LocalNotesDatabase.getInstance(context).localNotesDao())
 
-    override fun observeFolders(userId: String): Flow<List<NoteFolder>> =
+    override fun observeFolders(): Flow<List<NoteFolder>> =
         dao.observeFolders().map { list -> list.map { it.toModel() } }
 
-    override fun observeNotes(userId: String): Flow<List<NoteItem>> =
+    override fun observeNotes(): Flow<List<NoteItem>> =
         dao.observeNotes().map { list -> list.map { it.toModel() } }
 
     suspend fun getSnapshot(): Pair<List<NoteFolder>, List<NoteItem>> =
         dao.getAllFoldersOnce().map { it.toModel() } to dao.getAllNotesOnce().map { it.toModel() }
 
-    suspend fun clearAll(): Result<Unit> = runSafe {
-        dao.clearAllNotes()
-        dao.clearAllFolders()
+    suspend fun importBackup(
+        payload: NotesBackupPayload,
+        mode: BackupRestoreMode,
+    ): Result<BackupImportResult> = runSafe {
+        val folderEntities = payload.folders.map { it.toEntity() }
+        val validFolderIds = buildSet {
+            add(DEFAULT_FOLDER_ID)
+            folderEntities.forEach { add(it.id) }
+            if (mode == BackupRestoreMode.MERGE) {
+                dao.getAllFoldersOnce().forEach { add(it.id) }
+            }
+        }
+        val noteEntities = payload.notes.map { note ->
+            val safeFolderId = if (note.folderId in validFolderIds) note.folderId else DEFAULT_FOLDER_ID
+            note.copy(folderId = safeFolderId).toEntity()
+        }
+
+        when (mode) {
+            BackupRestoreMode.REPLACE -> {
+                dao.replaceAllData(folderEntities, noteEntities)
+                BackupImportResult(
+                    foldersImported = folderEntities.size,
+                    notesImported = noteEntities.size,
+                )
+            }
+            BackupRestoreMode.MERGE -> {
+                dao.mergeBackupData(folderEntities, noteEntities)
+            }
+        }
     }
 
     override suspend fun createFolder(
-        userId: String,
         name: String,
         iconKey: FolderIconKey,
         colorHex: String,
@@ -208,7 +274,6 @@ class LocalNotesRepository(
     }
 
     override suspend fun updateFolder(
-        userId: String,
         folderId: String,
         name: String,
         iconKey: FolderIconKey,
@@ -220,7 +285,6 @@ class LocalNotesRepository(
     }
 
     override suspend fun deleteFolder(
-        userId: String,
         folderId: String,
         noteIdsInFolder: List<String>,
     ): Result<Unit> = runSafe {
@@ -232,7 +296,6 @@ class LocalNotesRepository(
     }
 
     override suspend fun createNote(
-        userId: String,
         folderId: String,
         title: String,
         body: String,
@@ -242,7 +305,7 @@ class LocalNotesRepository(
     ): Result<String> = runSafe {
         val id = "local_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val now = System.currentTimeMillis()
-        val safeTags = sanitizeTags(tags)
+        val safeTags = sanitizeNoteTags(tags)
         dao.upsertNote(
             LocalNoteEntity(
                 id = id,
@@ -263,7 +326,6 @@ class LocalNotesRepository(
     }
 
     override suspend fun updateNoteContent(
-        userId: String,
         noteId: String,
         title: String,
         body: String,
@@ -274,30 +336,29 @@ class LocalNotesRepository(
             id = noteId,
             title = title.take(MAX_NOTE_TITLE_LENGTH),
             body = body.take(MAX_NOTE_BODY_LENGTH),
-            tags = sanitizeTags(tags).joinToString(TAG_SEPARATOR),
+            tags = sanitizeNoteTags(tags).joinToString(TAG_SEPARATOR),
             paperStyle = paperStyle.key,
             updatedAtMs = System.currentTimeMillis(),
         )
     }
 
-    override suspend fun setPinned(userId: String, noteId: String, pinned: Boolean): Result<Unit> = runSafe {
+    override suspend fun setPinned(noteId: String, pinned: Boolean): Result<Unit> = runSafe {
         dao.setPinned(noteId, pinned, System.currentTimeMillis())
     }
 
-    override suspend fun setLocked(userId: String, noteId: String, locked: Boolean): Result<Unit> = runSafe {
+    override suspend fun setLocked(noteId: String, locked: Boolean): Result<Unit> = runSafe {
         dao.setLocked(noteId, locked, System.currentTimeMillis())
     }
 
-    override suspend fun setPaperStyle(userId: String, noteId: String, style: PaperStyle): Result<Unit> = runSafe {
+    override suspend fun setPaperStyle(noteId: String, style: PaperStyle): Result<Unit> = runSafe {
         dao.setPaperStyle(noteId, style.key, System.currentTimeMillis())
     }
 
-    override suspend fun moveNote(userId: String, noteId: String, targetFolderId: String): Result<Unit> = runSafe {
+    override suspend fun moveNote(noteId: String, targetFolderId: String): Result<Unit> = runSafe {
         dao.moveNote(noteId, targetFolderId.ifBlank { DEFAULT_FOLDER_ID }, System.currentTimeMillis())
     }
 
     override suspend fun moveNotes(
-        userId: String,
         noteIds: Collection<String>,
         targetFolderId: String,
     ): Result<Unit> = runSafe {
@@ -306,35 +367,60 @@ class LocalNotesRepository(
         }
     }
 
-    override suspend fun softDeleteNote(userId: String, noteId: String): Result<Unit> = runSafe {
+    override suspend fun softDeleteNote(noteId: String): Result<Unit> = runSafe {
         dao.softDeleteNote(noteId, System.currentTimeMillis())
     }
 
-    override suspend fun softDeleteNotes(userId: String, noteIds: Collection<String>): Result<Unit> = runSafe {
+    override suspend fun softDeleteNotes(noteIds: Collection<String>): Result<Unit> = runSafe {
         if (noteIds.isNotEmpty()) {
             dao.softDeleteNotes(noteIds.toList(), System.currentTimeMillis())
         }
     }
 
-    override suspend fun restoreNote(userId: String, noteId: String): Result<Unit> = runSafe {
+    override suspend fun restoreNote(noteId: String): Result<Unit> = runSafe {
         dao.restoreNote(noteId, System.currentTimeMillis())
     }
 
-    override suspend fun deleteNotePermanently(userId: String, noteId: String): Result<Unit> = runSafe {
+    override suspend fun deleteNotePermanently(noteId: String): Result<Unit> = runSafe {
         dao.deleteNoteById(noteId)
     }
 
-    override suspend fun deleteNotesPermanently(userId: String, noteIds: Collection<String>): Result<Unit> = runSafe {
+    override suspend fun deleteNotesPermanently(noteIds: Collection<String>): Result<Unit> = runSafe {
         if (noteIds.isNotEmpty()) {
             dao.deleteNotesByIds(noteIds.toList())
         }
     }
 
-    private fun sanitizeTags(tags: List<String>): List<String> =
-        tags.map { it.trim().removePrefix("#").take(MAX_TAG_LENGTH) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(MAX_NOTE_TAGS)
+    private fun NoteFolder.toEntity(): LocalFolderEntity {
+        val now = System.currentTimeMillis()
+        return LocalFolderEntity(
+            id = id.ifBlank { "local_${UUID.randomUUID().toString().replace("-", "").take(16)}" },
+            name = name.trim().ifBlank { "Folder" }.take(MAX_FOLDER_NAME_LENGTH),
+            iconKey = FolderIconKey.fromKey(iconKey).key,
+            colorHex = colorHex.take(16).ifBlank { "#D99B00" },
+            sortOrder = sortOrder.coerceIn(0L, 10_000L),
+            createdAtMs = createdAt ?: now,
+            updatedAtMs = updatedAt ?: createdAt ?: now,
+        )
+    }
+
+    private fun NoteItem.toEntity(): LocalNoteEntity {
+        val now = System.currentTimeMillis()
+        return LocalNoteEntity(
+            id = id.ifBlank { "local_${UUID.randomUUID().toString().replace("-", "").take(16)}" },
+            folderId = folderId.ifBlank { DEFAULT_FOLDER_ID },
+            title = title.take(MAX_NOTE_TITLE_LENGTH),
+            body = body.take(MAX_NOTE_BODY_LENGTH),
+            serializedTags = sanitizeNoteTags(tags).joinToString(TAG_SEPARATOR),
+            pinned = pinned,
+            locked = locked,
+            deleted = deleted,
+            deletedAtMs = if (deleted) (deletedAt ?: now) else null,
+            paperStyle = PaperStyle.fromKey(paperStyle).key,
+            createdAtMs = createdAt ?: now,
+            updatedAtMs = updatedAt ?: createdAt ?: now,
+        )
+    }
 
     private suspend fun <T> runSafe(block: suspend () -> T): Result<T> = try {
         Result.success(block())
@@ -344,3 +430,9 @@ class LocalNotesRepository(
         Result.failure(e)
     }
 }
+
+internal fun sanitizeNoteTags(tags: List<String>): List<String> =
+    tags.map { it.trim().removePrefix("#").take(MAX_TAG_LENGTH) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(MAX_NOTE_TAGS)

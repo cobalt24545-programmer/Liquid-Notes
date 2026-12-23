@@ -1,10 +1,5 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -17,24 +12,18 @@ const val MAX_NOTE_BODY_LENGTH = 200_000
 const val MAX_NOTE_TAGS = 10
 const val MAX_TAG_LENGTH = 32
 
-@Keep
-@IgnoreExtraProperties
 data class NoteFolder(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
     val name: String = "",
     val iconKey: String = FolderIconKey.FOLDER.key,
     val colorHex: String = "#D99B00",
     val sortOrder: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null,
 )
 
-@Keep
-@IgnoreExtraProperties
 data class NoteItem(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
     val folderId: String = DEFAULT_FOLDER_ID,
     val title: String = "",
     val body: String = "",
@@ -42,10 +31,10 @@ data class NoteItem(
     val pinned: Boolean = false,
     val locked: Boolean = false,
     val deleted: Boolean = false,
-    @ServerTimestamp val deletedAt: Timestamp? = null,
+    val deletedAt: Long? = null,
     val paperStyle: String = PaperStyle.PLAIN.key,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null,
 )
 
 enum class PaperStyle(val key: String, val label: String) {
@@ -189,8 +178,8 @@ fun NoteItem.checklistStats(): ChecklistStats {
     return ChecklistStats(checked, total)
 }
 
-fun NoteItem.effectiveTimestamp(): Timestamp =
-    updatedAt ?: createdAt ?: Timestamp(0, 0)
+fun NoteItem.effectiveTimestampMs(): Long =
+    updatedAt ?: createdAt ?: 0L
 
 fun NoteItem.toMarkdown(): String = buildString {
     if (title.isNotBlank()) {
@@ -206,8 +195,9 @@ fun NoteItem.toMarkdown(): String = buildString {
     }
 }
 
-fun formatNoteRowDate(timestamp: Timestamp?): String {
-    val date = timestamp?.toDate() ?: return "Just now"
+fun formatNoteRowDate(timestampMs: Long?): String {
+    if (timestampMs == null || timestampMs <= 0L) return "Just now"
+    val date = Date(timestampMs)
     val now = Calendar.getInstance()
     val target = Calendar.getInstance().apply { time = date }
     return when {
@@ -223,8 +213,8 @@ fun formatNoteRowDate(timestamp: Timestamp?): String {
     }
 }
 
-fun formatEditorTimestamp(timestamp: Timestamp?): String {
-    val date = timestamp?.toDate() ?: Date()
+fun formatEditorTimestamp(timestampMs: Long?): String {
+    val date = if (timestampMs != null && timestampMs > 0L) Date(timestampMs) else Date()
     return SimpleDateFormat("MMMM d, yyyy 'at' h:mm a", Locale.getDefault()).format(date)
 }
 
@@ -232,11 +222,11 @@ fun noteSectionBucket(note: NoteItem, sortOption: NoteSortOption): String {
     if (note.pinned && !note.deleted) return "Pinned"
     if (sortOption == NoteSortOption.TITLE) return "All"
     val ts = if (sortOption == NoteSortOption.DATE_CREATED) {
-        note.createdAt ?: note.effectiveTimestamp()
+        note.createdAt ?: note.effectiveTimestampMs()
     } else {
-        note.effectiveTimestamp()
+        note.effectiveTimestampMs()
     }
-    val date = ts.toDate()
+    val date = Date(ts)
     val now = Calendar.getInstance()
     val target = Calendar.getInstance().apply { time = date }
     val days = daysBetween(target, now)
@@ -248,6 +238,10 @@ fun noteSectionBucket(note: NoteItem, sortOption: NoteSortOption): String {
         else -> SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(date)
     }
 }
+
+fun friendlyErrorMessage(error: Throwable?): String =
+    error?.localizedMessage?.takeIf { it.isNotBlank() }
+        ?: "Something went wrong. Please try again."
 
 private fun isSameDay(a: Calendar, b: Calendar): Boolean =
     a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
